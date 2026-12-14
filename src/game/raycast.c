@@ -17,10 +17,11 @@
 #define RAYCAST_MAX_STEPS 128
 #define RAYCAST_TRANSPARENT_COLOR tig_color_make(255, 0, 255)
 #define RAYCAST_TEXTURE_CACHE_SIZE 16
-// The isometric projection shears wall faces by 20/40 = 0.5 vertically per
-// tile of horizontal run; wall textures are sampled with the inverse shear
-// so they appear rectangular.
-#define RAYCAST_ISO_SHEAR 0.5
+// The isometric projection shears wall faces vertically per unit of
+// horizontal run; wall textures are sampled with the inverse shear so they
+// appear rectangular. The effective value in texture space is 0.125 (the
+// wall art frames are wider than one tile).
+#define RAYCAST_ISO_SHEAR 0.125
 
 #define RAYCAST_TILE_NONE TIG_ART_ID_INVALID
 #define RAYCAST_TILE_NO_TEXTURE ((tig_art_id_t)0xFFFFFFFEu)
@@ -704,11 +705,11 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         {
             // CE: Per-column vertical offset that undoes the iso shear of
-            // the wall sprite, so wall faces render as rectangles. The
-            // direction depends on which side of the building is facing
-            // the camera: front faces shear one way, side faces the other.
-            double along = side == 0 ? dir_y : dir_x;
-            double shear = (side == 0 ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
+            // the wall sprite, so wall faces render as rectangles. Both
+            // visible faces of a corner need the same sign (they are
+            // mirrored sprites); the direction-along-the-wall factor is
+            // deliberately not applied.
+            double shear = RAYCAST_ISO_SHEAR;
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {

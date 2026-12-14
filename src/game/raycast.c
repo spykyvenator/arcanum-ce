@@ -686,8 +686,8 @@ void raycast_draw(GameDrawInfo* draw_info)
         // CE: Wall art is authored for the isometric view; pick the
         // rotation whose face is perpendicular to the ray so the texture
         // is not slanted, and use frame 0.
+        int face_rot = -1;
         if (hit_art_id != RAYCAST_TILE_NO_TEXTURE && tig_art_type(hit_art_id) == TIG_ART_TYPE_WALL) {
-            int face_rot;
             if (side == 0) {
                 face_rot = dir_x > 0 ? 1 : 5;
             } else {
@@ -705,11 +705,10 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         {
             // CE: Per-column vertical offset that undoes the iso shear of
-            // the wall sprite, so wall faces render as rectangles. Both
-            // visible faces of a corner need the same sign (they are
-            // mirrored sprites); the direction-along-the-wall factor is
-            // deliberately not applied.
-            double shear = RAYCAST_ISO_SHEAR;
+            // the wall sprite, so wall faces render as rectangles. Opposite
+            // faces (rotation r and r+4) are mirrored sprites, so the shear
+            // sign follows the chosen face rotation, not the DDA side.
+            double shear = (face_rot != -1 && (face_rot & 4) != 0) ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR;
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {

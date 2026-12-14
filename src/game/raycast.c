@@ -152,8 +152,59 @@ static uint32_t raycast_sample_bilinear(const TigVideoBufferData* tex, double fx
     return tig_color_make((int)(red / weight), (int)(green / weight), (int)(blue / weight));
 }
 
+// Converts an isometric tile diamond frame into a square top-down texture
+// by inverse-mapping the iso projection (sx = w/2 + w/2*(v-u), sy = h/2*(u+v)).
+static TigVideoBuffer* raycast_convert_tile_to_square(TigVideoBuffer* raw)
+{
+    TigVideoBufferData raw_data;
+    TigVideoBufferData out_data;
+    TigVideoBufferCreateInfo create_info;
+    TigVideoBuffer* out;
+    int side;
+    int x;
+    int y;
+
+    tig_video_buffer_lock(raw);
+    tig_video_buffer_data(raw, &raw_data);
+    side = raw_data.height;
+
+    create_info.flags = 0;
+    create_info.width = side;
+    create_info.height = side;
+    create_info.background_color = RAYCAST_TRANSPARENT_COLOR;
+    create_info.color_key = RAYCAST_TRANSPARENT_COLOR;
+    if (tig_video_buffer_create(&create_info, &out) != TIG_OK) {
+        tig_video_buffer_unlock(raw);
+        return NULL;
+    }
+
+    tig_video_buffer_lock(out);
+    tig_video_buffer_data(out, &out_data);
+
+    for (y = 0; y < side; y++) {
+        for (x = 0; x < side; x++) {
+            double u = (x + 0.5) / side;
+            double v = (y + 0.5) / side;
+            double sx = raw_data.width * (0.5 + 0.5 * (v - u));
+            double sy = raw_data.height * 0.5 * (u + v);
+            bool transparent;
+            uint32_t color = raycast_sample_bilinear(&raw_data, sx, sy, &transparent);
+            if (transparent) {
+                color = RAYCAST_TRANSPARENT_COLOR;
+            }
+            ((uint32_t*)out_data.pixels)[y * (out_data.pitch / 4) + x] = color;
+        }
+    }
+
+    tig_video_buffer_unlock(out);
+    tig_video_buffer_unlock(raw);
+    tig_video_buffer_destroy(raw);
+    return out;
+}
+
 // Renders the given art frame into a cached texture buffer and locks it.
-// Returns false if the art is not available.
+// Tile art is converted to a square top-down texture first. Returns false
+// if the art is not available.
 static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
 {
     TigArtFrameData frame_data;
@@ -210,6 +261,13 @@ static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
     blit_info.dst_video_buffer = raycast_texture_cache[slot].video_buffer;
     blit_info.dst_rect = &rect;
     tig_art_blit(&blit_info);
+
+    if (tig_art_type(art_id) == TIG_ART_TYPE_TILE) {
+        TigVideoBuffer* converted = raycast_convert_tile_to_square(raycast_texture_cache[slot].video_buffer);
+        if (converted != NULL) {
+            raycast_texture_cache[slot].video_buffer = converted;
+        }
+    }
 
     tig_video_buffer_lock(raycast_texture_cache[slot].video_buffer);
     tig_video_buffer_data(raycast_texture_cache[slot].video_buffer, data);
@@ -547,14 +605,17 @@ void raycast_draw(GameDrawInfo* draw_info)
         shade = 1.0 / (1.0 + perp * 0.15);
 
         {
+            // CE: Per-column vertical offset that undoes the iso shear of
+            // the wall sprite, so wall faces render as rectangles. Walls
+            // running along X shear with +0.5, walls along Y with -0.5.
             double along = side == 0 ? dir_y : dir_x;
-            double shear = RAYCAST_ISO_SHEAR * (along > 0 ? 1.0 : -1.0);
+            double shear = (side == 0 ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {
                     double tex_fx = wall_x * tex_data.width;
                     double tex_fy = (y - draw_start) * (double)tex_data.height / (draw_end - draw_start)
-                        - shear * (wall_x - 0.5) * tex_data.height;
+                        + shear * (wall_x - 0.5) * tex_data.height;
                     bool transparent;
                 int red;
                 int green;

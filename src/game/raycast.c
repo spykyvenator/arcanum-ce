@@ -609,7 +609,7 @@ void raycast_draw(GameDrawInfo* draw_info)
             // the wall sprite, so wall faces render as rectangles. Walls
             // running along X shear with +0.5, walls along Y with -0.5.
             double along = side == 0 ? dir_y : dir_x;
-            double shear = (side == 0 ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
+            double shear = (side == 0 ? RAYCAST_ISO_SHEAR : -RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {

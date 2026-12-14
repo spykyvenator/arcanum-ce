@@ -2886,6 +2886,40 @@ bool sub_543220(void)
     return rc;
 }
 
+// CE: Load a save game directly, bypassing the main menu (command-line launch option).
+bool mainmenu_ui_load_game(const char* name)
+{
+    char save_name[256];
+    bool rc;
+
+    // CE: Called before mainmenu_ui_handle(), so pretend the menu is running:
+    // sub_5412D0() then performs its normal cleanup (close menu, unset the
+    // wants-mainmenu flag, draw the world) exactly like an in-menu load.
+    mainmenu_ui_active = true;
+
+    if (!gamelib_saveinfo_load(name, &mainmenu_ui_gsi)) {
+        return false;
+    }
+    mainmenu_ui_gsi_loaded = true;
+
+    strncpy(save_name, name, 8);
+    save_name[8] = '\0';
+
+    rc = sub_5432B0(save_name);
+    mainmenu_ui_active = false;
+    if (rc) {
+        // CE: We bypassed mainmenu_ui_handle(), so make sure the menu does not
+        // reopen inside main_loop().
+        gameuilib_wants_mainmenu_unset();
+    }
+    if (mainmenu_ui_gsi_loaded) {
+        gamelib_saveinfo_exit(&mainmenu_ui_gsi);
+        mainmenu_ui_gsi_loaded = false;
+    }
+
+    return rc;
+}
+
 // 0x5432B0
 bool sub_5432B0(const char* name)
 {

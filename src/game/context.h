@@ -11,6 +11,7 @@
 typedef enum ViewType {
     VIEW_TYPE_ISOMETRIC,
     VIEW_TYPE_TOP_DOWN,
+    VIEW_TYPE_3D,
 } ViewType;
 
 typedef void(IsoInvalidateRectFunc)(TigRect* rect);
@@ -69,6 +70,7 @@ typedef struct GameDrawInfo {
     SectorRect* sector_rect;
     SectorListNode* sectors;
     TigRectListNode** rects;
+    tig_window_handle_t window_handle;
 } GameDrawInfo;
 
 typedef struct MapNewInfo {

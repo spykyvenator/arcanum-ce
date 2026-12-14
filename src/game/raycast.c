@@ -6,9 +6,11 @@
 #include "game/location.h"
 #include "game/obj.h"
 #include "game/player.h"
+#include "game/roof.h"
 #include "game/sector.h"
 #include "game/tile.h"
 #include "game/tile_block.h"
+#include "game/timeevent.h"
 
 #define RAYCAST_PI 3.14159265358979323846
 #define RAYCAST_FOV (66.0 * RAYCAST_PI / 180.0)
@@ -18,13 +20,20 @@
 // The scene is rendered at this multiple of the screen size and scaled down
 // when blitted to the window, which smooths out the texel blocks.
 #define RAYCAST_SUPERSAMPLE 2
+#define RAYCAST_TEXTURE_CACHE_SIZE 4
+
+typedef struct RaycastTextureCacheEntry {
+    tig_art_id_t art_id;
+    TigVideoBuffer* video_buffer;
+} RaycastTextureCacheEntry;
 
 static TigVideoBuffer* raycast_frame_buffer;
 static int raycast_frame_buffer_width = -1;
 static int raycast_frame_buffer_height = -1;
 
-static TigVideoBuffer* raycast_texture_buffer;
-static tig_art_id_t raycast_texture_art_id = TIG_ART_ID_INVALID;
+static RaycastTextureCacheEntry raycast_texture_cache[RAYCAST_TEXTURE_CACHE_SIZE];
+static int raycast_texture_cache_next;
+static int raycast_texture_locked_slot = -1;
 
 // Checks whether the given tile blocks sight. If it does, an art id
 // suitable for texturing is returned: the wall object's art when there is
@@ -133,36 +142,50 @@ static uint32_t raycast_sample_bilinear(const TigVideoBufferData* tex, double fx
     return tig_color_make((int)(red / weight), (int)(green / weight), (int)(blue / weight));
 }
 
-// Renders the given wall art frame into the texture scratch buffer and locks
-// it. Returns false if the art is not available.
+// Renders the given art frame into a cached texture buffer and locks it.
+// Returns false if the art is not available.
 static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
 {
     TigArtFrameData frame_data;
     TigVideoBufferCreateInfo create_info;
     TigArtBlitInfo blit_info;
     TigRect rect;
+    int slot;
+    int i;
 
-    if (art_id == raycast_texture_art_id && raycast_texture_buffer != NULL) {
-        tig_video_buffer_lock(raycast_texture_buffer);
-        tig_video_buffer_data(raycast_texture_buffer, data);
-        return true;
+    if (art_id == TIG_ART_ID_INVALID) {
+        return false;
+    }
+
+    for (i = 0; i < RAYCAST_TEXTURE_CACHE_SIZE; i++) {
+        if (raycast_texture_cache[i].video_buffer != NULL
+            && raycast_texture_cache[i].art_id == art_id) {
+            tig_video_buffer_lock(raycast_texture_cache[i].video_buffer);
+            tig_video_buffer_data(raycast_texture_cache[i].video_buffer, data);
+            raycast_texture_locked_slot = i;
+            return true;
+        }
     }
 
     if (tig_art_frame_data(art_id, &frame_data) != TIG_OK) {
         return false;
     }
 
-    if (raycast_texture_buffer != NULL) {
-        tig_video_buffer_destroy(raycast_texture_buffer);
-        raycast_texture_buffer = NULL;
+    slot = raycast_texture_cache_next;
+    raycast_texture_cache_next = (raycast_texture_cache_next + 1) % RAYCAST_TEXTURE_CACHE_SIZE;
+
+    if (raycast_texture_cache[slot].video_buffer != NULL) {
+        tig_video_buffer_destroy(raycast_texture_cache[slot].video_buffer);
+        raycast_texture_cache[slot].video_buffer = NULL;
     }
+
     create_info.flags = 0;
     create_info.width = frame_data.width;
     create_info.height = frame_data.height;
     create_info.background_color = RAYCAST_TRANSPARENT_COLOR;
     create_info.color_key = RAYCAST_TRANSPARENT_COLOR;
-    if (tig_video_buffer_create(&create_info, &raycast_texture_buffer) != TIG_OK) {
-        raycast_texture_buffer = NULL;
+    if (tig_video_buffer_create(&create_info, &raycast_texture_cache[slot].video_buffer) != TIG_OK) {
+        raycast_texture_cache[slot].video_buffer = NULL;
         return false;
     }
 
@@ -174,14 +197,56 @@ static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
     blit_info.flags = TIG_ART_BLT_PALETTE_ORIGINAL;
     blit_info.art_id = art_id;
     blit_info.src_rect = &rect;
-    blit_info.dst_video_buffer = raycast_texture_buffer;
+    blit_info.dst_video_buffer = raycast_texture_cache[slot].video_buffer;
     blit_info.dst_rect = &rect;
     tig_art_blit(&blit_info);
 
-    tig_video_buffer_lock(raycast_texture_buffer);
-    tig_video_buffer_data(raycast_texture_buffer, data);
-    raycast_texture_art_id = art_id;
+    tig_video_buffer_lock(raycast_texture_cache[slot].video_buffer);
+    tig_video_buffer_data(raycast_texture_cache[slot].video_buffer, data);
+    raycast_texture_cache[slot].art_id = art_id;
+    raycast_texture_locked_slot = slot;
     return true;
+}
+
+static void raycast_texture_unlock(void)
+{
+    if (raycast_texture_locked_slot != -1
+        && raycast_texture_cache[raycast_texture_locked_slot].video_buffer != NULL) {
+        tig_video_buffer_unlock(raycast_texture_cache[raycast_texture_locked_slot].video_buffer);
+    }
+    raycast_texture_locked_slot = -1;
+}
+
+// Returns a blue sky tint based on the time of day, or a dark ceiling color
+// when the camera is under a roof.
+static tig_color_t raycast_sky_color(int64_t cam_loc, int y, int horizon)
+{
+    int hour;
+    double daylight;
+    int red;
+    int green;
+    int blue;
+    double fade;
+
+    if (roof_is_faded(cam_loc)) {
+        // Indoor ceiling.
+        fade = 1.0 - 0.5 * (double)y / horizon;
+        return tig_color_make((int)(40 * fade), (int)(32 * fade), (int)(26 * fade));
+    }
+
+    hour = datetime_current_hour();
+    if (hour >= 6 && hour < 18) {
+        daylight = sin(RAYCAST_PI * (hour - 6) / 12.0);
+    } else {
+        daylight = 0.0;
+    }
+
+    red = (int)(10 + (110 - 10) * daylight);
+    green = (int)(14 + (160 - 14) * daylight);
+    blue = (int)(40 + (235 - 40) * daylight);
+
+    fade = 1.0 - 0.3 * (double)y / horizon;
+    return tig_color_make((int)(red * fade), (int)(green * fade), (int)(blue * fade));
 }
 
 void raycast_draw(GameDrawInfo* draw_info)
@@ -194,6 +259,8 @@ void raycast_draw(GameDrawInfo* draw_info)
     double cam_x;
     double cam_y;
     double cam_angle;
+    double cam_dir_x;
+    double cam_dir_y;
     TigRect* screen_rect;
     int width;
     int height;
@@ -207,6 +274,11 @@ void raycast_draw(GameDrawInfo* draw_info)
     TigRect dst_rect;
     int64_t limit_x;
     int64_t limit_y;
+    tig_art_id_t floor_art_id;
+    bool floor_textured;
+    TigVideoBufferData floor_tex_data;
+    double* ray_cos;
+    double* ray_sin;
     int col;
     int y;
 
@@ -267,29 +339,86 @@ void raycast_draw(GameDrawInfo* draw_info)
     pixels = (uint32_t*)fb_data.pixels;
     pitch_px = fb_data.pitch / 4;
 
-    // Ceiling and floor with a simple vertical gradient.
+    location_limits_get(&limit_x, &limit_y);
     horizon = height / 2;
-    for (y = 0; y < height; y++) {
-        uint32_t color;
-        if (y < horizon) {
-            int v = (int)(48.0 * (1.0 - (double)y / horizon));
-            color = tig_color_make(16 + v / 3, 16 + v / 3, 32 + v / 2);
-        } else {
-            int v = (int)(64.0 * (1.0 - (double)(y - horizon) / (height - horizon)));
-            color = tig_color_make(48 + v / 2, 32 + v / 3, 16 + v / 4);
-        }
+    focal = (width / 2.0) / tan(RAYCAST_FOV / 2.0);
+
+    ray_cos = (double*)malloc(sizeof(double) * width);
+    ray_sin = (double*)malloc(sizeof(double) * width);
+    if (ray_cos == NULL || ray_sin == NULL) {
+        free(ray_cos);
+        free(ray_sin);
+        tig_video_buffer_unlock(raycast_frame_buffer);
+        return;
+    }
+    cam_dir_x = cos(cam_angle);
+    cam_dir_y = sin(cam_angle);
+    for (col = 0; col < width; col++) {
+        double ray_angle = cam_angle + atan((col - width / 2.0) / focal);
+        ray_cos[col] = cos(ray_angle);
+        ray_sin[col] = sin(ray_angle);
+    }
+
+    // Sky (or indoor ceiling).
+    for (y = 0; y < horizon; y++) {
+        uint32_t color = raycast_sky_color(loc, y, horizon);
         for (col = 0; col < width; col++) {
             pixels[y * pitch_px + col] = color;
         }
     }
 
-    location_limits_get(&limit_x, &limit_y);
-    focal = (width / 2.0) / tan(RAYCAST_FOV / 2.0);
+    // Floor: perspective-projected plane textured with the art of the tile
+    // the player is standing on.
+    floor_art_id = tile_art_id_at(loc);
+    floor_textured = raycast_texture_lock(floor_art_id, &floor_tex_data);
 
+    for (y = horizon + 1; y < height; y++) {
+        double row_dist = (height / 2.0) / (y - horizon);
+        double shade = 1.0 / (1.0 + row_dist * 0.15);
+        for (col = 0; col < width; col++) {
+            uint32_t color;
+            if (floor_textured) {
+                double floor_x = cam_x + row_dist * ray_cos[col];
+                double floor_y = cam_y + row_dist * ray_sin[col];
+                double tex_fx = (floor_x - floor(floor_x)) * floor_tex_data.width;
+                double tex_fy = (floor_y - floor(floor_y)) * floor_tex_data.height;
+                bool transparent;
+                int red;
+                int green;
+                int blue;
+                color = raycast_sample_bilinear(&floor_tex_data, tex_fx, tex_fy, &transparent);
+                if (transparent) {
+                    color = tig_color_make(60, 44, 28);
+                }
+                red = (int)(tig_color_get_red(color) * shade);
+                green = (int)(tig_color_get_green(color) * shade);
+                blue = (int)(tig_color_get_blue(color) * shade);
+                if (red > 255) {
+                    red = 255;
+                }
+                if (green > 255) {
+                    green = 255;
+                }
+                if (blue > 255) {
+                    blue = 255;
+                }
+                color = tig_color_make(red, green, blue);
+            } else {
+                int v = (int)(64.0 * shade);
+                color = tig_color_make(48 + v / 2, 32 + v / 3, 16 + v / 4);
+            }
+            pixels[y * pitch_px + col] = color;
+        }
+    }
+
+    if (floor_textured) {
+        raycast_texture_unlock();
+    }
+
+    // Walls.
     for (col = 0; col < width; col++) {
-        double ray_angle = cam_angle + atan((col - width / 2.0) / focal);
-        double dir_x = cos(ray_angle);
-        double dir_y = sin(ray_angle);
+        double dir_x = ray_cos[col];
+        double dir_y = ray_sin[col];
         int map_x = (int)floor(cam_x);
         int map_y = (int)floor(cam_y);
         double delta_x = fabs(1.0 / (dir_x == 0.0 ? 1e-9 : dir_x));
@@ -355,7 +484,7 @@ void raycast_draw(GameDrawInfo* draw_info)
             continue;
         }
 
-        perp = dist * cos(ray_angle - cam_angle);
+        perp = dist * (dir_x * cam_dir_x + dir_y * cam_dir_y);
         if (perp < 0.01) {
             perp = 0.01;
         }
@@ -372,6 +501,19 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         wall_x = side == 0 ? cam_y + dist * dir_y : cam_x + dist * dir_x;
         wall_x -= floor(wall_x);
+
+        // CE: Wall art is authored for the isometric view; pick the
+        // rotation whose face is perpendicular to the ray so the texture
+        // is not slanted.
+        if (hit_art_id != TIG_ART_ID_INVALID && tig_art_type(hit_art_id) == TIG_ART_TYPE_WALL) {
+            int face_rot;
+            if (side == 0) {
+                face_rot = dir_x > 0 ? 1 : 5;
+            } else {
+                face_rot = dir_y > 0 ? 7 : 3;
+            }
+            hit_art_id = tig_art_id_rotation_set(hit_art_id, face_rot);
+        }
 
         if (hit_art_id != TIG_ART_ID_INVALID) {
             textured = raycast_texture_lock(hit_art_id, &tex_data);
@@ -416,10 +558,12 @@ void raycast_draw(GameDrawInfo* draw_info)
         }
 
         if (textured) {
-            tig_video_buffer_unlock(raycast_texture_buffer);
+            raycast_texture_unlock();
         }
     }
 
+    free(ray_cos);
+    free(ray_sin);
     tig_video_buffer_unlock(raycast_frame_buffer);
 
     src_rect.x = 0;

@@ -2,14 +2,13 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "game/location.h"
 #include "game/obj.h"
 #include "game/player.h"
 #include "game/roof.h"
 #include "game/sector.h"
-#include "game/tile.h"
-#include "game/tile_block.h"
 #include "game/timeevent.h"
 
 #define RAYCAST_PI 3.14159265358979323846
@@ -22,6 +21,9 @@
 // tile of horizontal run; wall textures are sampled with the inverse shear
 // so they appear rectangular.
 #define RAYCAST_ISO_SHEAR 0.5
+
+#define RAYCAST_TILE_NONE TIG_ART_ID_INVALID
+#define RAYCAST_TILE_NO_TEXTURE ((tig_art_id_t)0xFFFFFFFEu)
 
 typedef struct RaycastTextureCacheEntry {
     tig_art_id_t art_id;
@@ -36,47 +38,114 @@ static RaycastTextureCacheEntry raycast_texture_cache[RAYCAST_TEXTURE_CACHE_SIZE
 static int raycast_texture_cache_next;
 static int raycast_texture_locked_slot = -1;
 
-// Checks whether the given tile blocks sight. If it does, an art id
-// suitable for texturing is returned: the wall object's art when there is
-// one, otherwise the tile's own art.
-static bool raycast_tile_blocked(int64_t loc, tig_art_id_t* art_id_ptr)
+// CE: Per-tile grids built once per frame so that raycasting does not lock
+// sectors per ray step (which thrashes the sector cache).
+static tig_art_id_t* raycast_wall_grid;
+static tig_art_id_t* raycast_floor_grid;
+static int64_t raycast_grid_limit_x = -1;
+static int64_t raycast_grid_limit_y = -1;
+
+// Builds the wall and floor grids for sectors around the camera. Each
+// sector is locked exactly once.
+static void raycast_build_grids(int64_t cam_loc)
 {
-    int64_t sec;
-    Sector* sector;
-    ObjectNode* node;
+    int64_t limit_x;
+    int64_t limit_y;
+    int64_t cam_x;
+    int64_t cam_y;
+    int64_t min_sec_x;
+    int64_t min_sec_y;
+    int64_t max_sec_x;
+    int64_t max_sec_y;
+    int64_t sec_x;
+    int64_t sec_y;
 
-    *art_id_ptr = TIG_ART_ID_INVALID;
+    location_limits_get(&limit_x, &limit_y);
 
-    sec = sector_id_from_loc(loc);
-    if (sector_is_blocked(sec)) {
-        return true;
-    }
-
-    if (sector_lock(sec, &sector)) {
-        node = sector->objects.heads[tile_id_from_loc(loc)];
-        while (node != NULL) {
-            if (obj_field_int32_get(node->obj, OBJ_F_TYPE) == OBJ_TYPE_WALL) {
-                tig_art_id_t art_id = obj_field_int32_get(node->obj, OBJ_F_CURRENT_AID);
-                if (art_id == TIG_ART_ID_INVALID) {
-                    art_id = obj_field_int32_get(node->obj, OBJ_F_AID);
-                }
-                *art_id_ptr = art_id;
-                sector_unlock(sec);
-                return true;
-            }
-            node = node->next;
+    if (raycast_wall_grid == NULL
+        || limit_x != raycast_grid_limit_x
+        || limit_y != raycast_grid_limit_y) {
+        free(raycast_wall_grid);
+        free(raycast_floor_grid);
+        raycast_wall_grid = (tig_art_id_t*)malloc(sizeof(tig_art_id_t) * limit_x * limit_y);
+        raycast_floor_grid = (tig_art_id_t*)malloc(sizeof(tig_art_id_t) * limit_x * limit_y);
+        raycast_grid_limit_x = limit_x;
+        raycast_grid_limit_y = limit_y;
+        if (raycast_wall_grid == NULL || raycast_floor_grid == NULL) {
+            return;
         }
-        sector_unlock(sec);
     }
 
-    // CE: Walkability is defined by the sector block mask, not the tile art
-    // flags (those are only used for targeting restrictions).
-    if (tileblock_is_tile_blocked(loc)) {
-        *art_id_ptr = tile_art_id_at(loc);
-        return true;
+    for (int64_t i = 0; i < limit_x * limit_y; i++) {
+        raycast_wall_grid[i] = RAYCAST_TILE_NONE;
+        raycast_floor_grid[i] = RAYCAST_TILE_NONE;
     }
 
-    return false;
+    cam_x = location_get_x(cam_loc);
+    cam_y = location_get_y(cam_loc);
+
+    min_sec_x = (cam_x / 64 - 1) * 64;
+    min_sec_y = (cam_y / 64 - 1) * 64;
+    max_sec_x = (cam_x / 64 + 2) * 64;
+    max_sec_y = (cam_y / 64 + 2) * 64;
+    if (min_sec_x < 0) {
+        min_sec_x = 0;
+    }
+    if (min_sec_y < 0) {
+        min_sec_y = 0;
+    }
+    if (max_sec_x > limit_x) {
+        max_sec_x = limit_x;
+    }
+    if (max_sec_y > limit_y) {
+        max_sec_y = limit_y;
+    }
+
+    for (sec_y = min_sec_y; sec_y < max_sec_y; sec_y += 64) {
+        for (sec_x = min_sec_x; sec_x < max_sec_x; sec_x += 64) {
+            int64_t sec = sector_id_from_loc(location_make(sec_x, sec_y));
+            Sector* sector;
+            if (sector_is_blocked(sec)) {
+                for (int ty = 0; ty < 64 && sec_y + ty < limit_y; ty++) {
+                    for (int tx = 0; tx < 64 && sec_x + tx < limit_x; tx++) {
+                        raycast_wall_grid[(sec_y + ty) * limit_x + sec_x + tx] = RAYCAST_TILE_NO_TEXTURE;
+                    }
+                }
+                continue;
+            }
+            if (!sector_lock(sec, &sector)) {
+                continue;
+            }
+            for (int t = 0; t < 4096; t++) {
+                int tx = sec_x + (t & 0x3F);
+                int ty = sec_y + (t >> 6);
+                if (tx >= limit_x || ty >= limit_y) {
+                    continue;
+                }
+                int64_t idx = (int64_t)ty * limit_x + tx;
+                raycast_floor_grid[idx] = sector->tiles.art_ids[t];
+
+                bool blocked = (sector->blocks.mask[t / 32] & (1u << (t % 32))) != 0;
+                ObjectNode* node = sector->objects.heads[t];
+                while (node != NULL) {
+                    if (obj_field_int32_get(node->obj, OBJ_F_TYPE) == OBJ_TYPE_WALL) {
+                        tig_art_id_t art_id = obj_field_int32_get(node->obj, OBJ_F_CURRENT_AID);
+                        if (art_id == TIG_ART_ID_INVALID) {
+                            art_id = obj_field_int32_get(node->obj, OBJ_F_AID);
+                        }
+                        raycast_wall_grid[idx] = art_id;
+                        blocked = true;
+                        break;
+                    }
+                    node = node->next;
+                }
+                if (blocked && raycast_wall_grid[idx] == RAYCAST_TILE_NONE) {
+                    raycast_wall_grid[idx] = RAYCAST_TILE_NO_TEXTURE;
+                }
+            }
+            sector_unlock(sec);
+        }
+    }
 }
 
 // Bilinearly samples the texture buffer at fractional texel coordinates.
@@ -211,7 +280,7 @@ static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
     int slot;
     int i;
 
-    if (art_id == TIG_ART_ID_INVALID) {
+    if (art_id == TIG_ART_ID_INVALID || art_id == RAYCAST_TILE_NO_TEXTURE) {
         return false;
     }
 
@@ -339,7 +408,6 @@ void raycast_draw(GameDrawInfo* draw_info)
     TigRect dst_rect;
     int64_t limit_x;
     int64_t limit_y;
-    TigVideoBufferData floor_tex_data;
     double* ray_cos;
     double* ray_sin;
     int col;
@@ -373,6 +441,12 @@ void raycast_draw(GameDrawInfo* draw_info)
     // in tile space (Y grows downwards).
     cam_angle = (5 - rot) * (RAYCAST_PI / 4.0);
 
+    location_limits_get(&limit_x, &limit_y);
+    raycast_build_grids(loc);
+    if (raycast_wall_grid == NULL || raycast_floor_grid == NULL) {
+        return;
+    }
+
     if (raycast_frame_buffer == NULL
         || width != raycast_frame_buffer_width
         || height != raycast_frame_buffer_height) {
@@ -402,7 +476,6 @@ void raycast_draw(GameDrawInfo* draw_info)
     pixels = (uint32_t*)fb_data.pixels;
     pitch_px = fb_data.pitch / 4;
 
-    location_limits_get(&limit_x, &limit_y);
     horizon = height / 2;
     focal = (width / 2.0) / tan(RAYCAST_FOV / 2.0);
 
@@ -435,7 +508,7 @@ void raycast_draw(GameDrawInfo* draw_info)
     {
         int last_tile_x = -1;
         int last_tile_y = -1;
-        tig_art_id_t last_art_id = TIG_ART_ID_INVALID;
+        tig_art_id_t last_art_id = RAYCAST_TILE_NONE;
 
         for (y = horizon + 1; y < height; y++) {
             double row_dist = (height / 2.0) / (y - horizon);
@@ -449,41 +522,46 @@ void raycast_draw(GameDrawInfo* draw_info)
                 uint32_t color;
                 bool textured = false;
 
-                if (tile_x == last_tile_x && tile_y == last_tile_y) {
+                if (tile_x < 0 || tile_x >= limit_x || tile_y < 0 || tile_y >= limit_y) {
+                    art_id = RAYCAST_TILE_NONE;
+                } else if (tile_x == last_tile_x && tile_y == last_tile_y) {
                     art_id = last_art_id;
                 } else {
-                    art_id = tile_art_id_at(location_make(tile_x, tile_y));
+                    art_id = raycast_floor_grid[(int64_t)tile_y * limit_x + tile_x];
                     last_tile_x = tile_x;
                     last_tile_y = tile_y;
                     last_art_id = art_id;
                 }
 
-                if (art_id != TIG_ART_ID_INVALID && raycast_texture_lock(art_id, &floor_tex_data)) {
-                    double tex_fx = (floor_x - floor(floor_x)) * floor_tex_data.width;
-                    double tex_fy = (floor_y - floor(floor_y)) * floor_tex_data.height;
-                    bool transparent;
-                    int red;
-                    int green;
-                    int blue;
-                    textured = true;
-                    color = raycast_sample_bilinear(&floor_tex_data, tex_fx, tex_fy, &transparent);
-                    raycast_texture_unlock();
-                    if (transparent) {
-                        color = tig_color_make(60, 44, 28);
+                if (art_id != RAYCAST_TILE_NONE) {
+                    TigVideoBufferData tex_data;
+                    if (raycast_texture_lock(art_id, &tex_data)) {
+                        double tex_fx = (floor_x - floor(floor_x)) * tex_data.width;
+                        double tex_fy = (floor_y - floor(floor_y)) * tex_data.height;
+                        bool transparent;
+                        int red;
+                        int green;
+                        int blue;
+                        textured = true;
+                        color = raycast_sample_bilinear(&tex_data, tex_fx, tex_fy, &transparent);
+                        raycast_texture_unlock();
+                        if (transparent) {
+                            color = tig_color_make(60, 44, 28);
+                        }
+                        red = (int)(tig_color_get_red(color) * shade);
+                        green = (int)(tig_color_get_green(color) * shade);
+                        blue = (int)(tig_color_get_blue(color) * shade);
+                        if (red > 255) {
+                            red = 255;
+                        }
+                        if (green > 255) {
+                            green = 255;
+                        }
+                        if (blue > 255) {
+                            blue = 255;
+                        }
+                        color = tig_color_make(red, green, blue);
                     }
-                    red = (int)(tig_color_get_red(color) * shade);
-                    green = (int)(tig_color_get_green(color) * shade);
-                    blue = (int)(tig_color_get_blue(color) * shade);
-                    if (red > 255) {
-                        red = 255;
-                    }
-                    if (green > 255) {
-                        green = 255;
-                    }
-                    if (blue > 255) {
-                        blue = 255;
-                    }
-                    color = tig_color_make(red, green, blue);
                 }
 
                 if (!textured) {
@@ -510,7 +588,7 @@ void raycast_draw(GameDrawInfo* draw_info)
         double dist = 0.0;
         int side = 0;
         bool hit = false;
-        tig_art_id_t hit_art_id = TIG_ART_ID_INVALID;
+        tig_art_id_t hit_art_id = RAYCAST_TILE_NONE;
         double perp;
         int line_height;
         int draw_start;
@@ -554,7 +632,8 @@ void raycast_draw(GameDrawInfo* draw_info)
             if (map_x < 0 || map_x >= limit_x || map_y < 0 || map_y >= limit_y) {
                 break;
             }
-            if (raycast_tile_blocked(location_make(map_x, map_y), &hit_art_id)) {
+            hit_art_id = raycast_wall_grid[(int64_t)map_y * limit_x + map_x];
+            if (hit_art_id != RAYCAST_TILE_NONE) {
                 hit = true;
                 break;
             }
@@ -584,8 +663,8 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         // CE: Wall art is authored for the isometric view; pick the
         // rotation whose face is perpendicular to the ray so the texture
-        // is not slanted.
-        if (hit_art_id != TIG_ART_ID_INVALID && tig_art_type(hit_art_id) == TIG_ART_TYPE_WALL) {
+        // is not slanted, and use frame 0.
+        if (hit_art_id != RAYCAST_TILE_NO_TEXTURE && tig_art_type(hit_art_id) == TIG_ART_TYPE_WALL) {
             int face_rot;
             if (side == 0) {
                 face_rot = dir_x > 0 ? 1 : 5;
@@ -593,9 +672,10 @@ void raycast_draw(GameDrawInfo* draw_info)
                 face_rot = dir_y > 0 ? 7 : 3;
             }
             hit_art_id = tig_art_id_rotation_set(hit_art_id, face_rot);
+            hit_art_id = tig_art_id_frame_set(hit_art_id, 0);
         }
 
-        if (hit_art_id != TIG_ART_ID_INVALID) {
+        if (hit_art_id != RAYCAST_TILE_NO_TEXTURE) {
             textured = raycast_texture_lock(hit_art_id, &tex_data);
         }
 
@@ -615,33 +695,33 @@ void raycast_draw(GameDrawInfo* draw_info)
                     double tex_fy = (y - draw_start) * (double)tex_data.height / (draw_end - draw_start)
                         + shear * (wall_x - 0.5) * tex_data.height;
                     bool transparent;
-                int red;
-                int green;
-                int blue;
-                color = raycast_sample_bilinear(&tex_data, tex_fx, tex_fy, &transparent);
-                if (transparent) {
-                    continue;
+                    int red;
+                    int green;
+                    int blue;
+                    color = raycast_sample_bilinear(&tex_data, tex_fx, tex_fy, &transparent);
+                    if (transparent) {
+                        continue;
+                    }
+                    red = (int)(tig_color_get_red(color) * shade);
+                    green = (int)(tig_color_get_green(color) * shade);
+                    blue = (int)(tig_color_get_blue(color) * shade);
+                    if (red > 255) {
+                        red = 255;
+                    }
+                    if (green > 255) {
+                        green = 255;
+                    }
+                    if (blue > 255) {
+                        blue = 255;
+                    }
+                    color = tig_color_make(red, green, blue);
+                } else {
+                    int v = (int)(160.0 * shade);
+                    if (v > 255) {
+                        v = 255;
+                    }
+                    color = tig_color_make(v, v, v);
                 }
-                red = (int)(tig_color_get_red(color) * shade);
-                green = (int)(tig_color_get_green(color) * shade);
-                blue = (int)(tig_color_get_blue(color) * shade);
-                if (red > 255) {
-                    red = 255;
-                }
-                if (green > 255) {
-                    green = 255;
-                }
-                if (blue > 255) {
-                    blue = 255;
-                }
-                color = tig_color_make(red, green, blue);
-            } else {
-                int v = (int)(160.0 * shade);
-                if (v > 255) {
-                    v = 255;
-                }
-                color = tig_color_make(v, v, v);
-            }
                 pixels[y * pitch_px + col] = color;
             }
         }

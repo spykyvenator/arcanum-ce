@@ -49,6 +49,7 @@ static int raycast_texture_locked_slot = -1;
 // sectors per ray step (which thrashes the sector cache).
 static tig_art_id_t raycast_wall_grid[RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE];
 static tig_art_id_t raycast_floor_grid[RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE];
+static tig_art_id_t raycast_roof_grid[RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE];
 static int raycast_grid_origin_x;
 static int raycast_grid_origin_y;
 
@@ -70,6 +71,16 @@ static tig_art_id_t raycast_grid_floor_at(int tile_x, int tile_y)
         return RAYCAST_TILE_NONE;
     }
     return raycast_floor_grid[gy * RAYCAST_GRID_SIZE + gx];
+}
+
+static tig_art_id_t raycast_grid_roof_at(int tile_x, int tile_y)
+{
+    int gx = tile_x - raycast_grid_origin_x;
+    int gy = tile_y - raycast_grid_origin_y;
+    if (gx < 0 || gx >= RAYCAST_GRID_SIZE || gy < 0 || gy >= RAYCAST_GRID_SIZE) {
+        return RAYCAST_TILE_NONE;
+    }
+    return raycast_roof_grid[gy * RAYCAST_GRID_SIZE + gx];
 }
 
 // Builds the wall and floor grids for sectors around the camera. Each
@@ -97,6 +108,7 @@ static void raycast_build_grids(int64_t cam_loc)
     for (int i = 0; i < RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE; i++) {
         raycast_wall_grid[i] = RAYCAST_TILE_NONE;
         raycast_floor_grid[i] = RAYCAST_TILE_NONE;
+        raycast_roof_grid[i] = RAYCAST_TILE_NONE;
     }
 
     min_sec_x = (raycast_grid_origin_x >> 6) << 6;
@@ -131,6 +143,8 @@ static void raycast_build_grids(int64_t cam_loc)
                 }
                 int idx = gy * RAYCAST_GRID_SIZE + gx;
                 raycast_floor_grid[idx] = sector->tiles.art_ids[t];
+                // Roof pieces cover 4x4 tiles; index mirrors roof_id_from_tile_id.
+                raycast_roof_grid[idx] = sector->roofs.art_ids[((t >> 2) & 0xF) + ((t >> 8) << 4)];
 
                 // CE: A tile is solid when the sector block mask says so or
                 // an object on it blocks movement (walls, but also benches
@@ -353,7 +367,7 @@ static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
     blit_info.dst_rect = &rect;
     tig_art_blit(&blit_info);
 
-    if (tig_art_type(art_id) == TIG_ART_TYPE_TILE) {
+    if (tig_art_type(art_id) == TIG_ART_TYPE_TILE || tig_art_type(art_id) == TIG_ART_TYPE_ROOF) {
         TigVideoBuffer* converted = raycast_convert_tile_to_square(raycast_texture_cache[slot].video_buffer);
         if (converted != NULL) {
             raycast_texture_cache[slot].video_buffer = converted;
@@ -517,10 +531,58 @@ void raycast_draw(GameDrawInfo* draw_info)
         ray_sin[col] = sin(ray_angle);
     }
 
-    // Sky (or indoor ceiling).
+    // Ceiling: perspective-cast roof plane at wall-top height where the
+    // tile is covered by a roof, sky (time-of-day tint) elsewhere.
     for (y = 0; y < horizon; y++) {
-        uint32_t color = raycast_sky_color(loc, y, horizon);
+        double row_dist = (height / 2.0) / (horizon - y);
+        double shade = 1.0 / (1.0 + row_dist * 0.15);
         for (col = 0; col < width; col++) {
+            double ceil_x = cam_x + row_dist * ray_cos[col];
+            double ceil_y = cam_y + row_dist * ray_sin[col];
+            int tile_x = (int)floor(ceil_x);
+            int tile_y = (int)floor(ceil_y);
+            tig_art_id_t roof_art_id = RAYCAST_TILE_NONE;
+            uint32_t color;
+
+            if (tile_x >= 0 && tile_x < limit_x && tile_y >= 0 && tile_y < limit_y) {
+                roof_art_id = raycast_grid_roof_at(tile_x, tile_y);
+            }
+
+            if (roof_art_id != RAYCAST_TILE_NONE && !tig_art_roof_id_fill_get(roof_art_id)) {
+                TigVideoBufferData tex_data;
+                if (raycast_texture_lock(roof_art_id, &tex_data)) {
+                    // The roof piece covers a 4x4 tile block.
+                    double u = ((tile_x & 3) + (ceil_x - floor(ceil_x))) / 4.0;
+                    double v = ((tile_y & 3) + (ceil_y - floor(ceil_y))) / 4.0;
+                    bool transparent;
+                    int red;
+                    int green;
+                    int blue;
+                    color = raycast_sample_bilinear(&tex_data, u * tex_data.width, v * tex_data.height, &transparent);
+                    raycast_texture_unlock();
+                    if (transparent) {
+                        color = raycast_sky_color(loc, y, horizon);
+                    } else {
+                        red = (int)(tig_color_get_red(color) * shade);
+                        green = (int)(tig_color_get_green(color) * shade);
+                        blue = (int)(tig_color_get_blue(color) * shade);
+                        if (red > 255) {
+                            red = 255;
+                        }
+                        if (green > 255) {
+                            green = 255;
+                        }
+                        if (blue > 255) {
+                            blue = 255;
+                        }
+                        color = tig_color_make(red, green, blue);
+                    }
+                } else {
+                    color = raycast_sky_color(loc, y, horizon);
+                }
+            } else {
+                color = raycast_sky_color(loc, y, horizon);
+            }
             pixels[y * pitch_px + col] = color;
         }
     }

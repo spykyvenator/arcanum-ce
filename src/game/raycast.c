@@ -708,7 +708,7 @@ void raycast_draw(GameDrawInfo* draw_info)
             // direction depends on which side of the building is facing
             // the camera: front faces shear one way, side faces the other.
             double along = side == 0 ? dir_y : dir_x;
-            double shear = (side == 0 ? RAYCAST_ISO_SHEAR : -RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
+            double shear = (side == 0 ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {

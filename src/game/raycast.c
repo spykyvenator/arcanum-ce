@@ -69,6 +69,70 @@ static bool raycast_tile_blocked(int64_t loc, tig_art_id_t* art_id_ptr)
     return false;
 }
 
+// Bilinearly samples the texture buffer at fractional texel coordinates.
+// Transparent (color-keyed) texels get zero weight.
+static uint32_t raycast_sample_bilinear(const TigVideoBufferData* tex, double fx, double fy, bool* transparent_ptr)
+{
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+    double ax;
+    double ay;
+    uint32_t c00;
+    uint32_t c10;
+    uint32_t c01;
+    uint32_t c11;
+    double w00;
+    double w10;
+    double w01;
+    double w11;
+    double weight;
+    double red;
+    double green;
+    double blue;
+    const uint32_t* texels = (const uint32_t*)tex->pixels;
+    int pitch_px = tex->pitch / 4;
+
+    if (fx >= tex->width) {
+        fx = tex->width - 0.001;
+    }
+    if (fy >= tex->height) {
+        fy = tex->height - 0.001;
+    }
+    x0 = (int)floor(fx);
+    y0 = (int)floor(fy);
+    x1 = x0 + 1 < tex->width ? x0 + 1 : x0;
+    y1 = y0 + 1 < tex->height ? y0 + 1 : y0;
+    ax = fx - x0;
+    ay = fy - y0;
+
+    c00 = texels[y0 * pitch_px + x0];
+    c10 = texels[y0 * pitch_px + x1];
+    c01 = texels[y1 * pitch_px + x0];
+    c11 = texels[y1 * pitch_px + x1];
+
+    w00 = (c00 == RAYCAST_TRANSPARENT_COLOR ? 0.0 : 1.0) * (1.0 - ax) * (1.0 - ay);
+    w10 = (c10 == RAYCAST_TRANSPARENT_COLOR ? 0.0 : 1.0) * ax * (1.0 - ay);
+    w01 = (c01 == RAYCAST_TRANSPARENT_COLOR ? 0.0 : 1.0) * (1.0 - ax) * ay;
+    w11 = (c11 == RAYCAST_TRANSPARENT_COLOR ? 0.0 : 1.0) * ax * ay;
+    weight = w00 + w10 + w01 + w11;
+    if (weight < 1e-6) {
+        *transparent_ptr = true;
+        return 0;
+    }
+
+    red = w00 * tig_color_get_red(c00) + w10 * tig_color_get_red(c10)
+        + w01 * tig_color_get_red(c01) + w11 * tig_color_get_red(c11);
+    green = w00 * tig_color_get_green(c00) + w10 * tig_color_get_green(c10)
+        + w01 * tig_color_get_green(c01) + w11 * tig_color_get_green(c11);
+    blue = w00 * tig_color_get_blue(c00) + w10 * tig_color_get_blue(c10)
+        + w01 * tig_color_get_blue(c01) + w11 * tig_color_get_blue(c11);
+
+    *transparent_ptr = false;
+    return tig_color_make((int)(red / weight), (int)(green / weight), (int)(blue / weight));
+}
+
 // Renders the given wall art frame into the texture scratch buffer and locks
 // it. Returns false if the art is not available.
 static bool raycast_texture_lock(tig_art_id_t art_id, TigVideoBufferData* data)
@@ -159,7 +223,10 @@ void raycast_draw(GameDrawInfo* draw_info)
     }
 
     loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
-    location_xy(loc, &loc_x, &loc_y);
+    // CE: The camera works in tile coordinates; location_xy() would return
+    // screen coordinates instead.
+    loc_x = location_get_x(loc);
+    loc_y = location_get_y(loc);
     cam_x = (double)loc_x + 0.5;
     cam_y = (double)loc_y + 0.5;
 
@@ -315,19 +382,14 @@ void raycast_draw(GameDrawInfo* draw_info)
         for (y = draw_start; y < draw_end; y++) {
             uint32_t color;
             if (textured) {
-                int tex_x = (int)(wall_x * tex_data.width);
-                int tex_y = (y - draw_start) * tex_data.height / (draw_end - draw_start);
+                double tex_fx = wall_x * tex_data.width;
+                double tex_fy = (y - draw_start) * (double)tex_data.height / (draw_end - draw_start);
+                bool transparent;
                 int red;
                 int green;
                 int blue;
-                if (tex_x >= tex_data.width) {
-                    tex_x = tex_data.width - 1;
-                }
-                if (tex_y >= tex_data.height) {
-                    tex_y = tex_data.height - 1;
-                }
-                color = ((uint32_t*)tex_data.pixels)[tex_y * (tex_data.pitch / 4) + tex_x];
-                if (color == RAYCAST_TRANSPARENT_COLOR) {
+                color = raycast_sample_bilinear(&tex_data, tex_fx, tex_fy, &transparent);
+                if (transparent) {
                     continue;
                 }
                 red = (int)(tig_color_get_red(color) * shade);

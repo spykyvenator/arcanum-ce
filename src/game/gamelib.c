@@ -47,6 +47,7 @@
 #include "game/portrait.h"
 #include "game/quest.h"
 #include "game/random.h"
+#include "game/raycast.h"
 #include "game/reaction.h"
 #include "game/reputation.h"
 #include "game/roof.h"
@@ -863,6 +864,7 @@ bool gamelib_draw(void)
         draw_info.sector_rect = &sector_rect;
         draw_info.sectors = sectors;
         draw_info.rects = &gamelib_dirty_rects_head;
+        draw_info.window_handle = gamelib_init_info.iso_window_handle;
         gamelib_draw_func(&draw_info);
         sector_list_destroy(sectors);
 
@@ -1703,11 +1705,16 @@ const char* gamelib_get_locale(void)
 void gamelib_draw_game(GameDrawInfo* draw_info)
 {
     if (tig_video_3d_begin_scene() == TIG_OK) {
-        light_draw(draw_info);
-        tile_draw(draw_info);
-        sub_43C690(draw_info);
-        object_draw(draw_info);
-        roof_draw(draw_info);
+        if (gamelib_view_options.type == VIEW_TYPE_3D) {
+            // CE: First-person raycast view instead of the isometric one.
+            raycast_draw(draw_info);
+        } else {
+            light_draw(draw_info);
+            tile_draw(draw_info);
+            sub_43C690(draw_info);
+            object_draw(draw_info);
+            roof_draw(draw_info);
+        }
         tb_draw(draw_info);
         tf_draw(draw_info);
         tc_draw(draw_info);

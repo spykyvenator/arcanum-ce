@@ -99,6 +99,8 @@ int gamelib_cheat_level_get(void);
 void gamelib_cheat_level_set(int level);
 void gamelib_invalidate_rect(TigRect* rect);
 bool gamelib_draw(void);
+void gamelib_update_view(ViewOptions* view_options);
+void gamelib_get_view_options(ViewOptions* view_options);
 void gamelib_renderlock_acquire(void);
 void gamelib_renderlock_release(void);
 void gamelib_clear_screen(void);

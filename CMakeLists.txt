@@ -161,6 +161,8 @@ set(SRCS
     "src/game/quest.h"
     "src/game/random.c"
     "src/game/random.h"
+    "src/game/raycast.c"
+    "src/game/raycast.h"
     "src/game/reaction.c"
     "src/game/reaction.h"
     "src/game/reputation.c"

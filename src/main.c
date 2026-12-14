@@ -451,6 +451,17 @@ void main_loop(void)
                         tig_window_display();
                         tig_debug_printf("completed.\n");
                         break;
+                    case SDL_SCANCODE_V: {
+                        // CE: Toggle between isometric and first-person 3D view.
+                        ViewOptions view_options;
+                        gamelib_get_view_options(&view_options);
+                        view_options.type = view_options.type == VIEW_TYPE_3D ? VIEW_TYPE_ISOMETRIC : VIEW_TYPE_3D;
+                        gamelib_update_view(&view_options);
+                        gamelib_invalidate_rect(NULL);
+                        iso_redraw();
+                        tig_window_display();
+                        break;
+                    }
                     case SDL_SCANCODE_O:
                         if (!textedit_ui_is_focused()) {
                             mainmenu_ui_start(MM_TYPE_OPTIONS);

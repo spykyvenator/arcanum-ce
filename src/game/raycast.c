@@ -131,22 +131,40 @@ static void raycast_build_grids(int64_t cam_loc)
                 int idx = gy * RAYCAST_GRID_SIZE + gx;
                 raycast_floor_grid[idx] = sector->tiles.art_ids[t];
 
+                // CE: A tile is solid when the sector block mask says so or
+                // an object on it blocks movement (walls, but also benches
+                // and other scenery). The texture is the wall object's art,
+                // else the blocking object's art, else the tile's own art.
                 bool blocked = (sector->blocks.mask[t / 32] & (1u << (t % 32))) != 0;
+                tig_art_id_t obj_art_id = RAYCAST_TILE_NONE;
                 ObjectNode* node = sector->objects.heads[t];
                 while (node != NULL) {
-                    if (obj_field_int32_get(node->obj, OBJ_F_TYPE) == OBJ_TYPE_WALL) {
-                        tig_art_id_t art_id = obj_field_int32_get(node->obj, OBJ_F_CURRENT_AID);
-                        if (art_id == TIG_ART_ID_INVALID) {
-                            art_id = obj_field_int32_get(node->obj, OBJ_F_AID);
-                        }
+                    int obj_type = obj_field_int32_get(node->obj, OBJ_F_TYPE);
+                    tig_art_id_t art_id = obj_field_int32_get(node->obj, OBJ_F_CURRENT_AID);
+                    if (art_id == TIG_ART_ID_INVALID) {
+                        art_id = obj_field_int32_get(node->obj, OBJ_F_AID);
+                    }
+                    if (obj_type == OBJ_TYPE_WALL) {
                         raycast_wall_grid[idx] = art_id;
                         blocked = true;
                         break;
                     }
+                    if (obj_field_int32_get(node->obj, OBJ_F_BLOCKING_MASK) != 0) {
+                        blocked = true;
+                        if (obj_art_id == RAYCAST_TILE_NONE && art_id != TIG_ART_ID_INVALID) {
+                            obj_art_id = art_id;
+                        }
+                    }
                     node = node->next;
                 }
                 if (blocked && raycast_wall_grid[idx] == RAYCAST_TILE_NONE) {
-                    raycast_wall_grid[idx] = RAYCAST_TILE_NO_TEXTURE;
+                    if (obj_art_id != RAYCAST_TILE_NONE) {
+                        raycast_wall_grid[idx] = obj_art_id;
+                    } else if (sector->tiles.art_ids[t] != TIG_ART_ID_INVALID) {
+                        raycast_wall_grid[idx] = sector->tiles.art_ids[t];
+                    } else {
+                        raycast_wall_grid[idx] = RAYCAST_TILE_NO_TEXTURE;
+                    }
                 }
             }
             sector_unlock(sec);

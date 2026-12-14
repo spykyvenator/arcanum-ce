@@ -707,8 +707,10 @@ void raycast_draw(GameDrawInfo* draw_info)
             // CE: Per-column vertical offset that undoes the iso shear of
             // the wall sprite, so wall faces render as rectangles. Opposite
             // faces (rotation r and r+4) are mirrored sprites, so the shear
-            // sign follows the chosen face rotation, not the DDA side.
-            double shear = (face_rot != -1 && (face_rot & 4) != 0) ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR;
+            // sign follows the chosen face rotation, not the DDA side:
+            // rotations 1 and 5 (west/east) shear positive, 3 and 7
+            // (south/north) negative.
+            double shear = (face_rot != -1 && (face_rot & 2) != 0) ? -RAYCAST_ISO_SHEAR : RAYCAST_ISO_SHEAR;
             for (y = draw_start; y < draw_end; y++) {
                 uint32_t color;
                 if (textured) {

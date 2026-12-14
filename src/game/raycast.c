@@ -17,9 +17,6 @@
 #define RAYCAST_MAX_DIST 64.0
 #define RAYCAST_MAX_STEPS 128
 #define RAYCAST_TRANSPARENT_COLOR tig_color_make(255, 0, 255)
-// The scene is rendered at this multiple of the screen size and scaled down
-// when blitted to the window, which smooths out the texel blocks.
-#define RAYCAST_SUPERSAMPLE 2
 #define RAYCAST_TEXTURE_CACHE_SIZE 16
 // The isometric projection shears wall faces by 20/40 = 0.5 vertically per
 // tile of horizontal run; wall textures are sampled with the inverse shear
@@ -354,8 +351,8 @@ void raycast_draw(GameDrawInfo* draw_info)
     }
 
     screen_rect = draw_info->screen_rect;
-    width = screen_rect->width * RAYCAST_SUPERSAMPLE;
-    height = screen_rect->height * RAYCAST_SUPERSAMPLE;
+    width = screen_rect->width;
+    height = screen_rect->height;
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -606,8 +603,9 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         {
             // CE: Per-column vertical offset that undoes the iso shear of
-            // the wall sprite, so wall faces render as rectangles. Walls
-            // running along X shear with +0.5, walls along Y with -0.5.
+            // the wall sprite, so wall faces render as rectangles. The
+            // direction depends on which side of the building is facing
+            // the camera: front faces shear one way, side faces the other.
             double along = side == 0 ? dir_y : dir_x;
             double shear = (side == 0 ? RAYCAST_ISO_SHEAR : -RAYCAST_ISO_SHEAR) * (along > 0 ? 1.0 : -1.0);
             for (y = draw_start; y < draw_end; y++) {

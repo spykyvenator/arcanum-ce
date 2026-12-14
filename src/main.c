@@ -39,6 +39,7 @@
 #include "game/spell.h"
 #include "game/stat.h"
 #include "game/tech.h"
+#include "game/tile.h"
 #include "game/wallcheck.h"
 #include "ui/charedit_ui.h"
 #include "ui/dialog_ui.h"
@@ -290,16 +291,38 @@ int main(int argc, char** argv)
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
     }
 
-    if (highres_config->intro) {
-        gmovie_play(8, GAME_MOVIE_NO_FINAL_FLIP, 0);
+    // CE: Launch option to load a save game immediately (-load:Slot0046),
+    // skipping the intro movie and the main menu. The name is taken from the
+    // original argv because lpCmdLine was lowercased above and save file
+    // names are case-sensitive on Linux.
+    const char* cmdline_save_name = NULL;
+    for (int arg_index = 1; arg_index < argc; arg_index++) {
+        if (SDL_strncasecmp(argv[arg_index], "-load:", 6) == 0 && argv[arg_index][6] != '\0') {
+            cmdline_save_name = argv[arg_index] + 6;
+            break;
+        }
     }
 
-    if (!mainmenu_ui_handle()) {
-        gameuilib_exit();
-        gamelib_exit();
-        tig_exit();
-        tig_memory_print_stats(TIG_MEMORY_STATS_PRINT_ALL_BLOCKS);
-        return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
+    bool cmdline_load_ok = false;
+    if (cmdline_save_name != NULL) {
+        cmdline_load_ok = mainmenu_ui_load_game(cmdline_save_name);
+        tig_debug_printf("Command-line load of \"%s\": %s\n",
+            cmdline_save_name,
+            cmdline_load_ok ? "OK" : "FAILED");
+    }
+
+    if (!cmdline_load_ok) {
+        if (highres_config->intro) {
+            gmovie_play(8, GAME_MOVIE_NO_FINAL_FLIP, 0);
+        }
+
+        if (!mainmenu_ui_handle()) {
+            gameuilib_exit();
+            gamelib_exit();
+            tig_exit();
+            tig_memory_print_stats(TIG_MEMORY_STATS_PRINT_ALL_BLOCKS);
+            return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
+        }
     }
 
     if (strstr(lpCmdLine, "-logcheck") != NULL) {
@@ -460,6 +483,37 @@ void main_loop(void)
                         gamelib_invalidate_rect(NULL);
                         iso_redraw();
                         tig_window_display();
+                        break;
+                    }
+                    case SDL_SCANCODE_W:
+                    case SDL_SCANCODE_A:
+                    case SDL_SCANCODE_S:
+                    case SDL_SCANCODE_D: {
+                        // CE: WASD walks the PC one step (1 location unit = 1/64 tile)
+                        // in the given direction. W/S/A were rebound to N/Z/X,
+                        // freeing these keys.
+                        int dx = 0;
+                        int dy = 0;
+                        switch (message.data.keyboard.scancode) {
+                        case SDL_SCANCODE_W: dy = -1; break; // north
+                        case SDL_SCANCODE_S: dy = 1; break;  // south
+                        case SDL_SCANCODE_A: dx = -1; break; // west
+                        case SDL_SCANCODE_D: dx = 1; break;  // east
+                        default: break;
+                        }
+                        if (!textedit_ui_is_focused()
+                            && !mainmenu_ui_is_active()
+                            && intgame_mode_get() == INTGAME_MODE_MAIN
+                            && !critter_is_dead(pc_obj)
+                            && critter_is_active(pc_obj)) {
+                            int64_t loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+                            int64_t new_loc = LOCATION_MAKE(LOCATION_GET_X(loc) + dx, LOCATION_GET_Y(loc) + dy);
+                            if (!tile_is_blocking(new_loc, false)) {
+                                // CE: Use the regular walk goal so the PC actually
+                                // walks there instead of teleporting.
+                                anim_goal_move_to_tile(pc_obj, new_loc);
+                            }
+                        }
                         break;
                     }
                     case SDL_SCANCODE_O:

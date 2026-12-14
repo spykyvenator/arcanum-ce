@@ -2536,7 +2536,8 @@ bool sub_54B5D0(TigMessage* msg)
                 intgame_combat_mode_toggle();
                 gsound_play_sfx(0, 1);
                 return true;
-            case SDLK_S:
+            case SDLK_Z:
+                // CE: Rebound from S, which is now "move one tile south".
                 sleep_ui_toggle(OBJ_HANDLE_NULL);
                 gsound_play_sfx(0, 1);
                 return true;
@@ -2544,7 +2545,8 @@ bool sub_54B5D0(TigMessage* msg)
                 schematic_ui_toggle(player_get_local_pc_obj(), player_get_local_pc_obj());
                 gsound_play_sfx(0, 1);
                 return true;
-            case SDLK_W:
+            case SDLK_N:
+                // CE: Rebound from W, which is now "move one tile north".
                 wmap_ui_open();
                 gsound_play_sfx(0, 1);
                 return true;

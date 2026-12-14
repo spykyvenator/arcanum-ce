@@ -68,6 +68,7 @@ void mainmenu_ui_exit(void);
 void mainmenu_ui_start(MainMenuType type);
 void sub_5412D0(void);
 bool mainmenu_ui_handle(void);
+bool mainmenu_ui_load_game(const char* name);
 bool mainmenu_ui_is_active(void);
 TigWindowModalDialogChoice mainmenu_ui_confirm_quit(void);
 void mainmenu_ui_reset(void);

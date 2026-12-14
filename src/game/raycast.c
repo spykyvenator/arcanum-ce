@@ -23,8 +23,9 @@ static int raycast_frame_buffer_height = -1;
 static TigVideoBuffer* raycast_texture_buffer;
 static tig_art_id_t raycast_texture_art_id = TIG_ART_ID_INVALID;
 
-// Checks whether the given tile blocks sight. If it does and there is a wall
-// object on the tile, its art id is returned for texturing.
+// Checks whether the given tile blocks sight. If it does, an art id
+// suitable for texturing is returned: the wall object's art when there is
+// one, otherwise the tile's own art.
 static bool raycast_tile_blocked(int64_t loc, tig_art_id_t* art_id_ptr)
 {
     int64_t sec;
@@ -56,6 +57,7 @@ static bool raycast_tile_blocked(int64_t loc, tig_art_id_t* art_id_ptr)
     }
 
     if (tile_is_blocking(loc, false)) {
+        *art_id_ptr = tile_art_id_at(loc);
         return true;
     }
 

@@ -780,9 +780,13 @@ void gamelib_cheat_level_set(int level)
 // 0x402CD0
 void gamelib_update_view(ViewOptions* view_options)
 {
-    for (int index = 0; index < MODULE_COUNT; index++) {
-        if (gamelib_modules[index].update_view_func != NULL) {
-            gamelib_modules[index].update_view_func(view_options);
+    // CE: The 3D view only changes gamelib's own draw dispatch. Sub-modules
+    // keep their isometric state so screen/location mapping stays intact.
+    if (view_options->type != VIEW_TYPE_3D) {
+        for (int index = 0; index < MODULE_COUNT; index++) {
+            if (gamelib_modules[index].update_view_func != NULL) {
+                gamelib_modules[index].update_view_func(view_options);
+            }
         }
     }
 

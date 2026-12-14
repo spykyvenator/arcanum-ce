@@ -25,6 +25,12 @@
 #define RAYCAST_TILE_NONE TIG_ART_ID_INVALID
 #define RAYCAST_TILE_NO_TEXTURE ((tig_art_id_t)0xFFFFFFFEu)
 
+// CE: The wall/floor grids cover a fixed window around the camera instead
+// of the whole map (location limits can be huge), so they stay small and
+// raycasting never locks sectors per ray step.
+#define RAYCAST_GRID_RADIUS 80
+#define RAYCAST_GRID_SIZE (2 * RAYCAST_GRID_RADIUS)
+
 typedef struct RaycastTextureCacheEntry {
     tig_art_id_t art_id;
     TigVideoBuffer* video_buffer;
@@ -40,10 +46,30 @@ static int raycast_texture_locked_slot = -1;
 
 // CE: Per-tile grids built once per frame so that raycasting does not lock
 // sectors per ray step (which thrashes the sector cache).
-static tig_art_id_t* raycast_wall_grid;
-static tig_art_id_t* raycast_floor_grid;
-static int64_t raycast_grid_limit_x = -1;
-static int64_t raycast_grid_limit_y = -1;
+static tig_art_id_t raycast_wall_grid[RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE];
+static tig_art_id_t raycast_floor_grid[RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE];
+static int raycast_grid_origin_x;
+static int raycast_grid_origin_y;
+
+static tig_art_id_t raycast_grid_wall_at(int tile_x, int tile_y)
+{
+    int gx = tile_x - raycast_grid_origin_x;
+    int gy = tile_y - raycast_grid_origin_y;
+    if (gx < 0 || gx >= RAYCAST_GRID_SIZE || gy < 0 || gy >= RAYCAST_GRID_SIZE) {
+        return RAYCAST_TILE_NO_TEXTURE;
+    }
+    return raycast_wall_grid[gy * RAYCAST_GRID_SIZE + gx];
+}
+
+static tig_art_id_t raycast_grid_floor_at(int tile_x, int tile_y)
+{
+    int gx = tile_x - raycast_grid_origin_x;
+    int gy = tile_y - raycast_grid_origin_y;
+    if (gx < 0 || gx >= RAYCAST_GRID_SIZE || gy < 0 || gy >= RAYCAST_GRID_SIZE) {
+        return RAYCAST_TILE_NONE;
+    }
+    return raycast_floor_grid[gy * RAYCAST_GRID_SIZE + gx];
+}
 
 // Builds the wall and floor grids for sectors around the camera. Each
 // sector is locked exactly once.
@@ -51,64 +77,44 @@ static void raycast_build_grids(int64_t cam_loc)
 {
     int64_t limit_x;
     int64_t limit_y;
-    int64_t cam_x;
-    int64_t cam_y;
-    int64_t min_sec_x;
-    int64_t min_sec_y;
-    int64_t max_sec_x;
-    int64_t max_sec_y;
-    int64_t sec_x;
-    int64_t sec_y;
+    int cam_x;
+    int cam_y;
+    int min_sec_x;
+    int min_sec_y;
+    int max_sec_x;
+    int max_sec_y;
+    int sec_x;
+    int sec_y;
 
     location_limits_get(&limit_x, &limit_y);
 
-    if (raycast_wall_grid == NULL
-        || limit_x != raycast_grid_limit_x
-        || limit_y != raycast_grid_limit_y) {
-        free(raycast_wall_grid);
-        free(raycast_floor_grid);
-        raycast_wall_grid = (tig_art_id_t*)malloc(sizeof(tig_art_id_t) * limit_x * limit_y);
-        raycast_floor_grid = (tig_art_id_t*)malloc(sizeof(tig_art_id_t) * limit_x * limit_y);
-        raycast_grid_limit_x = limit_x;
-        raycast_grid_limit_y = limit_y;
-        if (raycast_wall_grid == NULL || raycast_floor_grid == NULL) {
-            return;
-        }
-    }
+    cam_x = (int)location_get_x(cam_loc);
+    cam_y = (int)location_get_y(cam_loc);
+    raycast_grid_origin_x = cam_x - RAYCAST_GRID_RADIUS;
+    raycast_grid_origin_y = cam_y - RAYCAST_GRID_RADIUS;
 
-    for (int64_t i = 0; i < limit_x * limit_y; i++) {
+    for (int i = 0; i < RAYCAST_GRID_SIZE * RAYCAST_GRID_SIZE; i++) {
         raycast_wall_grid[i] = RAYCAST_TILE_NONE;
         raycast_floor_grid[i] = RAYCAST_TILE_NONE;
     }
 
-    cam_x = location_get_x(cam_loc);
-    cam_y = location_get_y(cam_loc);
+    min_sec_x = (raycast_grid_origin_x >> 6) << 6;
+    min_sec_y = (raycast_grid_origin_y >> 6) << 6;
+    max_sec_x = ((raycast_grid_origin_x + RAYCAST_GRID_SIZE) >> 6) << 6;
+    max_sec_y = ((raycast_grid_origin_y + RAYCAST_GRID_SIZE) >> 6) << 6;
 
-    min_sec_x = (cam_x / 64 - 1) * 64;
-    min_sec_y = (cam_y / 64 - 1) * 64;
-    max_sec_x = (cam_x / 64 + 2) * 64;
-    max_sec_y = (cam_y / 64 + 2) * 64;
-    if (min_sec_x < 0) {
-        min_sec_x = 0;
-    }
-    if (min_sec_y < 0) {
-        min_sec_y = 0;
-    }
-    if (max_sec_x > limit_x) {
-        max_sec_x = limit_x;
-    }
-    if (max_sec_y > limit_y) {
-        max_sec_y = limit_y;
-    }
-
-    for (sec_y = min_sec_y; sec_y < max_sec_y; sec_y += 64) {
-        for (sec_x = min_sec_x; sec_x < max_sec_x; sec_x += 64) {
+    for (sec_y = min_sec_y; sec_y <= max_sec_y; sec_y += 64) {
+        for (sec_x = min_sec_x; sec_x <= max_sec_x; sec_x += 64) {
             int64_t sec = sector_id_from_loc(location_make(sec_x, sec_y));
             Sector* sector;
             if (sector_is_blocked(sec)) {
-                for (int ty = 0; ty < 64 && sec_y + ty < limit_y; ty++) {
-                    for (int tx = 0; tx < 64 && sec_x + tx < limit_x; tx++) {
-                        raycast_wall_grid[(sec_y + ty) * limit_x + sec_x + tx] = RAYCAST_TILE_NO_TEXTURE;
+                for (int ty = 0; ty < 64; ty++) {
+                    for (int tx = 0; tx < 64; tx++) {
+                        int gx = sec_x + tx - raycast_grid_origin_x;
+                        int gy = sec_y + ty - raycast_grid_origin_y;
+                        if (gx >= 0 && gx < RAYCAST_GRID_SIZE && gy >= 0 && gy < RAYCAST_GRID_SIZE) {
+                            raycast_wall_grid[gy * RAYCAST_GRID_SIZE + gx] = RAYCAST_TILE_NO_TEXTURE;
+                        }
                     }
                 }
                 continue;
@@ -117,12 +123,12 @@ static void raycast_build_grids(int64_t cam_loc)
                 continue;
             }
             for (int t = 0; t < 4096; t++) {
-                int tx = sec_x + (t & 0x3F);
-                int ty = sec_y + (t >> 6);
-                if (tx >= limit_x || ty >= limit_y) {
+                int gx = sec_x + (t & 0x3F) - raycast_grid_origin_x;
+                int gy = sec_y + (t >> 6) - raycast_grid_origin_y;
+                if (gx < 0 || gx >= RAYCAST_GRID_SIZE || gy < 0 || gy >= RAYCAST_GRID_SIZE) {
                     continue;
                 }
-                int64_t idx = (int64_t)ty * limit_x + tx;
+                int idx = gy * RAYCAST_GRID_SIZE + gx;
                 raycast_floor_grid[idx] = sector->tiles.art_ids[t];
 
                 bool blocked = (sector->blocks.mask[t / 32] & (1u << (t % 32))) != 0;
@@ -443,9 +449,6 @@ void raycast_draw(GameDrawInfo* draw_info)
 
     location_limits_get(&limit_x, &limit_y);
     raycast_build_grids(loc);
-    if (raycast_wall_grid == NULL || raycast_floor_grid == NULL) {
-        return;
-    }
 
     if (raycast_frame_buffer == NULL
         || width != raycast_frame_buffer_width
@@ -527,7 +530,7 @@ void raycast_draw(GameDrawInfo* draw_info)
                 } else if (tile_x == last_tile_x && tile_y == last_tile_y) {
                     art_id = last_art_id;
                 } else {
-                    art_id = raycast_floor_grid[(int64_t)tile_y * limit_x + tile_x];
+                    art_id = raycast_grid_floor_at(tile_x, tile_y);
                     last_tile_x = tile_x;
                     last_tile_y = tile_y;
                     last_art_id = art_id;
@@ -632,7 +635,7 @@ void raycast_draw(GameDrawInfo* draw_info)
             if (map_x < 0 || map_x >= limit_x || map_y < 0 || map_y >= limit_y) {
                 break;
             }
-            hit_art_id = raycast_wall_grid[(int64_t)map_y * limit_x + map_x];
+            hit_art_id = raycast_grid_wall_at(map_x, map_y);
             if (hit_art_id != RAYCAST_TILE_NONE) {
                 hit = true;
                 break;

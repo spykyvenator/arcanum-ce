@@ -20,7 +20,11 @@
 // The scene is rendered at this multiple of the screen size and scaled down
 // when blitted to the window, which smooths out the texel blocks.
 #define RAYCAST_SUPERSAMPLE 2
-#define RAYCAST_TEXTURE_CACHE_SIZE 4
+#define RAYCAST_TEXTURE_CACHE_SIZE 16
+// The isometric projection shears wall faces by 20/40 = 0.5 vertically per
+// tile of horizontal run; wall textures are sampled with the inverse shear
+// so they appear rectangular.
+#define RAYCAST_ISO_SHEAR 0.5
 
 typedef struct RaycastTextureCacheEntry {
     tig_art_id_t art_id;
@@ -103,6 +107,12 @@ static uint32_t raycast_sample_bilinear(const TigVideoBufferData* tex, double fx
     const uint32_t* texels = (const uint32_t*)tex->pixels;
     int pitch_px = tex->pitch / 4;
 
+    if (fx < 0.0) {
+        fx = 0.0;
+    }
+    if (fy < 0.0) {
+        fy = 0.0;
+    }
     if (fx >= tex->width) {
         fx = tex->width - 0.001;
     }
@@ -274,8 +284,6 @@ void raycast_draw(GameDrawInfo* draw_info)
     TigRect dst_rect;
     int64_t limit_x;
     int64_t limit_y;
-    tig_art_id_t floor_art_id;
-    bool floor_textured;
     TigVideoBufferData floor_tex_data;
     double* ray_cos;
     double* ray_sin;
@@ -367,52 +375,69 @@ void raycast_draw(GameDrawInfo* draw_info)
         }
     }
 
-    // Floor: perspective-projected plane textured with the art of the tile
-    // the player is standing on.
-    floor_art_id = tile_art_id_at(loc);
-    floor_textured = raycast_texture_lock(floor_art_id, &floor_tex_data);
+    // Floor: perspective-projected plane, each pixel textured with the art
+    // of the tile it lands on.
+    {
+        int last_tile_x = -1;
+        int last_tile_y = -1;
+        tig_art_id_t last_art_id = TIG_ART_ID_INVALID;
 
-    for (y = horizon + 1; y < height; y++) {
-        double row_dist = (height / 2.0) / (y - horizon);
-        double shade = 1.0 / (1.0 + row_dist * 0.15);
-        for (col = 0; col < width; col++) {
-            uint32_t color;
-            if (floor_textured) {
+        for (y = horizon + 1; y < height; y++) {
+            double row_dist = (height / 2.0) / (y - horizon);
+            double shade = 1.0 / (1.0 + row_dist * 0.15);
+            for (col = 0; col < width; col++) {
                 double floor_x = cam_x + row_dist * ray_cos[col];
                 double floor_y = cam_y + row_dist * ray_sin[col];
-                double tex_fx = (floor_x - floor(floor_x)) * floor_tex_data.width;
-                double tex_fy = (floor_y - floor(floor_y)) * floor_tex_data.height;
-                bool transparent;
-                int red;
-                int green;
-                int blue;
-                color = raycast_sample_bilinear(&floor_tex_data, tex_fx, tex_fy, &transparent);
-                if (transparent) {
-                    color = tig_color_make(60, 44, 28);
-                }
-                red = (int)(tig_color_get_red(color) * shade);
-                green = (int)(tig_color_get_green(color) * shade);
-                blue = (int)(tig_color_get_blue(color) * shade);
-                if (red > 255) {
-                    red = 255;
-                }
-                if (green > 255) {
-                    green = 255;
-                }
-                if (blue > 255) {
-                    blue = 255;
-                }
-                color = tig_color_make(red, green, blue);
-            } else {
-                int v = (int)(64.0 * shade);
-                color = tig_color_make(48 + v / 2, 32 + v / 3, 16 + v / 4);
-            }
-            pixels[y * pitch_px + col] = color;
-        }
-    }
+                int tile_x = (int)floor(floor_x);
+                int tile_y = (int)floor(floor_y);
+                tig_art_id_t art_id;
+                uint32_t color;
+                bool textured = false;
 
-    if (floor_textured) {
-        raycast_texture_unlock();
+                if (tile_x == last_tile_x && tile_y == last_tile_y) {
+                    art_id = last_art_id;
+                } else {
+                    art_id = tile_art_id_at(location_make(tile_x, tile_y));
+                    last_tile_x = tile_x;
+                    last_tile_y = tile_y;
+                    last_art_id = art_id;
+                }
+
+                if (art_id != TIG_ART_ID_INVALID && raycast_texture_lock(art_id, &floor_tex_data)) {
+                    double tex_fx = (floor_x - floor(floor_x)) * floor_tex_data.width;
+                    double tex_fy = (floor_y - floor(floor_y)) * floor_tex_data.height;
+                    bool transparent;
+                    int red;
+                    int green;
+                    int blue;
+                    textured = true;
+                    color = raycast_sample_bilinear(&floor_tex_data, tex_fx, tex_fy, &transparent);
+                    raycast_texture_unlock();
+                    if (transparent) {
+                        color = tig_color_make(60, 44, 28);
+                    }
+                    red = (int)(tig_color_get_red(color) * shade);
+                    green = (int)(tig_color_get_green(color) * shade);
+                    blue = (int)(tig_color_get_blue(color) * shade);
+                    if (red > 255) {
+                        red = 255;
+                    }
+                    if (green > 255) {
+                        green = 255;
+                    }
+                    if (blue > 255) {
+                        blue = 255;
+                    }
+                    color = tig_color_make(red, green, blue);
+                }
+
+                if (!textured) {
+                    int v = (int)(64.0 * shade);
+                    color = tig_color_make(48 + v / 2, 32 + v / 3, 16 + v / 4);
+                }
+                pixels[y * pitch_px + col] = color;
+            }
+        }
     }
 
     // Walls.
@@ -521,12 +546,16 @@ void raycast_draw(GameDrawInfo* draw_info)
 
         shade = 1.0 / (1.0 + perp * 0.15);
 
-        for (y = draw_start; y < draw_end; y++) {
-            uint32_t color;
-            if (textured) {
-                double tex_fx = wall_x * tex_data.width;
-                double tex_fy = (y - draw_start) * (double)tex_data.height / (draw_end - draw_start);
-                bool transparent;
+        {
+            double along = side == 0 ? dir_y : dir_x;
+            double shear = RAYCAST_ISO_SHEAR * (along > 0 ? 1.0 : -1.0);
+            for (y = draw_start; y < draw_end; y++) {
+                uint32_t color;
+                if (textured) {
+                    double tex_fx = wall_x * tex_data.width;
+                    double tex_fy = (y - draw_start) * (double)tex_data.height / (draw_end - draw_start)
+                        - shear * (wall_x - 0.5) * tex_data.height;
+                    bool transparent;
                 int red;
                 int green;
                 int blue;
@@ -554,7 +583,8 @@ void raycast_draw(GameDrawInfo* draw_info)
                 }
                 color = tig_color_make(v, v, v);
             }
-            pixels[y * pitch_px + col] = color;
+                pixels[y * pitch_px + col] = color;
+            }
         }
 
         if (textured) {

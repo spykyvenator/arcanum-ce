@@ -15,6 +15,9 @@
 #define RAYCAST_MAX_DIST 64.0
 #define RAYCAST_MAX_STEPS 128
 #define RAYCAST_TRANSPARENT_COLOR tig_color_make(255, 0, 255)
+// The scene is rendered at this multiple of the screen size and scaled down
+// when blitted to the window, which smooths out the texel blocks.
+#define RAYCAST_SUPERSAMPLE 2
 
 static TigVideoBuffer* raycast_frame_buffer;
 static int raycast_frame_buffer_width = -1;
@@ -56,7 +59,9 @@ static bool raycast_tile_blocked(int64_t loc, tig_art_id_t* art_id_ptr)
         sector_unlock(sec);
     }
 
-    if (tile_is_blocking(loc, false)) {
+    // CE: Walkability is defined by the sector block mask, not the tile art
+    // flags (those are only used for targeting restrictions).
+    if (tileblock_is_tile_blocked(loc)) {
         *art_id_ptr = tile_art_id_at(loc);
         return true;
     }
@@ -147,8 +152,8 @@ void raycast_draw(GameDrawInfo* draw_info)
     }
 
     screen_rect = draw_info->screen_rect;
-    width = screen_rect->width;
-    height = screen_rect->height;
+    width = screen_rect->width * RAYCAST_SUPERSAMPLE;
+    height = screen_rect->height * RAYCAST_SUPERSAMPLE;
     if (width <= 0 || height <= 0) {
         return;
     }
